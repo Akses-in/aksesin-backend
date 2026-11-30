@@ -1,3 +1,4 @@
+// AI-75: Digital Card Verification & Issuance Management
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import QRCode from 'qrcode';
 import { z } from 'zod';
