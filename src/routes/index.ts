@@ -4,6 +4,7 @@ import { env } from '../config/env.js';
 import { getPrisma } from '../lib/prisma.js';
 import { adminCardApplicationsRouter } from './admin-card-applications.js';
 import { adminPlacesRouter } from './admin-places.js';
+import { aiChatRouter } from './ai-chat.js';
 import { cardApplicationsRouter } from './card-applications.js';
 import { placesRouter } from './places.js';
 import { userActivitiesRouter } from './user-activities.js';
@@ -12,6 +13,7 @@ import { whatsappRouter } from './whatsapp.js';
 export const router = Router();
 
 router.use('/api/auth/whatsapp', whatsappRouter);
+router.use('/api/ai-chat', aiChatRouter);
 router.use('/api', cardApplicationsRouter);
 router.use('/api', adminCardApplicationsRouter);
 router.use('/api', userActivitiesRouter);

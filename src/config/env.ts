@@ -19,6 +19,9 @@ const envSchema = z.object({
   SUPABASE_URL: z.url().optional(),
   SUPABASE_PUBLISHABLE_KEY: z.string().startsWith('sb_publishable_').optional(),
   SUPABASE_SECRET_KEY: z.string().startsWith('sb_secret_').optional(),
+  GERAIKITA_API_KEY: z.string().trim().min(1).optional(),
+  GERAIKITA_BASE_URL: z.string().url().default('https://ai.geraikita.com/v1'),
+  GERAIKITA_MODEL: z.string().trim().default('deepseek-ai-v3.2'),
   OVERPASS_URLS: z.string()
     .default([
       'https://overpass-api.de/api/interpreter',
