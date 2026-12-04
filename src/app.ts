@@ -11,7 +11,7 @@ app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({ origin: env.CORS_ORIGINS }));
 app.use((req, res, next) => {
-  if (req.path.startsWith('/api/card-applications')) {
+  if (req.path.startsWith('/api/card-applications') || req.path.includes('/reviews')) {
     next();
     return;
   }
