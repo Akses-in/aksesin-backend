@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { getPrisma } from '../lib/prisma.js';
 
-export const ACTIVITY_TYPES = ['comment', 'contribution'] as const;
+export const ACTIVITY_TYPES = ['comment', 'contribution', 'review'] as const;
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 
 export const CONTRIBUTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
@@ -41,12 +41,24 @@ export interface ContributionActivityRecord extends BaseActivityRecord {
   rejectionReason: string | null;
 }
 
-export type UserActivityRecord = CommentActivityRecord | ContributionActivityRecord;
+export interface ReviewActivityRecord extends BaseActivityRecord {
+  type: 'review';
+  placeId: string;
+  placeName: string;
+  placeAddress: string;
+  placeCategory: string;
+  rating: number;
+  comment: string;
+  photos: string[];
+}
+
+export type UserActivityRecord = CommentActivityRecord | ContributionActivityRecord | ReviewActivityRecord;
 
 export interface ActivitySummary {
   totalActivities: number;
   totalComments: number;
   totalContributions: number;
+  totalReviews?: number;
 }
 
 export interface SavedPlaceRecord {
@@ -97,7 +109,7 @@ export const createContributionSchema = z.strictObject({
 });
 
 export const activityQuerySchema = z.object({
-  type: z.enum(['all', 'comment', 'contribution']).default('all'),
+  type: z.enum(['all', 'comment', 'contribution', 'review']).default('all'),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   offset: z.coerce.number().int().min(0).default(0),
 });
@@ -125,10 +137,12 @@ export interface UserActivityStore {
 export function createInMemoryActivityStore(initialData?: {
   comments?: Array<Omit<CommentActivityRecord, 'type'>>;
   contributions?: Array<Omit<ContributionActivityRecord, 'type' | 'statusLabel'>>;
+  reviews?: Array<Omit<ReviewActivityRecord, 'type'>>;
   savedPlaces?: SavedPlaceRecord[];
 }): UserActivityStore {
   const comments = new Map<string, CommentActivityRecord>();
   const contributions = new Map<string, ContributionActivityRecord>();
+  const reviews = new Map<string, ReviewActivityRecord>();
   const savedPlaces = new Map<string, SavedPlaceRecord>();
 
   if (initialData?.comments) {
@@ -147,6 +161,12 @@ export function createInMemoryActivityStore(initialData?: {
     }
   }
 
+  if (initialData?.reviews) {
+    for (const r of initialData.reviews) {
+      reviews.set(r.id, { ...r, type: 'review' });
+    }
+  }
+
   if (initialData?.savedPlaces) {
     for (const s of initialData.savedPlaces) {
       savedPlaces.set(s.id, s);
@@ -161,6 +181,7 @@ export function createInMemoryActivityStore(initialData?: {
 
       const userComments = Array.from(comments.values()).filter((c) => c.userId === userId);
       const userContributions = Array.from(contributions.values()).filter((c) => c.userId === userId);
+      const userReviews = Array.from(reviews.values()).filter((r) => r.userId === userId);
 
       let merged: UserActivityRecord[] = [];
       if (type === 'all' || type === 'comment') {
@@ -169,17 +190,28 @@ export function createInMemoryActivityStore(initialData?: {
       if (type === 'all' || type === 'contribution') {
         merged.push(...userContributions);
       }
+      if (type === 'all' || type === 'review') {
+        merged.push(...userReviews);
+      }
 
       // Sort chronological descending
       merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-      const total = merged.length;
+      const total =
+        type === 'comment'
+          ? userComments.length
+          : type === 'contribution'
+          ? userContributions.length
+          : type === 'review'
+          ? userReviews.length
+          : userComments.length + userContributions.length + userReviews.length;
       const paged = merged.slice(offset, offset + limit);
 
       const summary: ActivitySummary = {
-        totalActivities: userComments.length + userContributions.length,
+        totalActivities: userComments.length + userContributions.length + userReviews.length,
         totalComments: userComments.length,
         totalContributions: userContributions.length,
+        ...(userReviews.length > 0 ? { totalReviews: userReviews.length } : {}),
       };
 
       return {
@@ -230,10 +262,12 @@ export function createInMemoryActivityStore(initialData?: {
     async getSummary(userId: string) {
       const userComments = Array.from(comments.values()).filter((c) => c.userId === userId);
       const userContributions = Array.from(contributions.values()).filter((c) => c.userId === userId);
+      const userReviews = Array.from(reviews.values()).filter((r) => r.userId === userId);
       return {
-        totalActivities: userComments.length + userContributions.length,
+        totalActivities: userComments.length + userContributions.length + userReviews.length,
         totalComments: userComments.length,
         totalContributions: userContributions.length,
+        ...(userReviews.length > 0 ? { totalReviews: userReviews.length } : {}),
       };
     },
 
@@ -270,11 +304,13 @@ export function createInMemoryActivityStore(initialData?: {
     async getProfileSummary(userId: string) {
       const userComments = Array.from(comments.values()).filter((c) => c.userId === userId);
       const userContributions = Array.from(contributions.values()).filter((c) => c.userId === userId);
+      const userReviews = Array.from(reviews.values()).filter((r) => r.userId === userId);
       const userSaved = Array.from(savedPlaces.values()).filter((s) => s.userId === userId);
       return {
-        totalActivities: userComments.length + userContributions.length,
+        totalActivities: userComments.length + userContributions.length + userReviews.length,
         totalComments: userComments.length,
         totalContributions: userContributions.length,
+        ...(userReviews.length > 0 ? { totalReviews: userReviews.length } : {}),
         totalSavedPlaces: userSaved.length,
       };
     },
@@ -351,13 +387,38 @@ export async function ensureActivityTablesExist(): Promise<void> {
       )`,
       `create index if not exists saved_places_user_idx on public.saved_places (user_id, created_at desc)`,
 
+      // Place reviews table
+      `create table if not exists public.place_reviews (
+        id uuid primary key default gen_random_uuid(),
+        place_id uuid not null references public.places(id) on delete cascade,
+        user_id uuid not null references auth.users(id) on delete cascade,
+        user_name text not null default 'Pengguna Aksesin',
+        rating integer not null check (rating between 1 and 5),
+        rating_wheelchair integer check (rating_wheelchair is null or rating_wheelchair between 1 and 5),
+        rating_tactile_path integer check (rating_tactile_path is null or rating_tactile_path between 1 and 5),
+        rating_ramp_elevator integer check (rating_ramp_elevator is null or rating_ramp_elevator between 1 and 5),
+        rating_toilet integer check (rating_toilet is null or rating_toilet between 1 and 5),
+        rating_entrance integer check (rating_entrance is null or rating_entrance between 1 and 5),
+        rating_facilities integer check (rating_facilities is null or rating_facilities between 1 and 5),
+        comment text not null check (char_length(comment) between 1 and 2000),
+        photos text[] not null default '{}',
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        unique(user_id, place_id)
+      )`,
+      `create index if not exists place_reviews_place_idx on public.place_reviews (place_id, created_at desc)`,
+      `create index if not exists place_reviews_user_idx on public.place_reviews (user_id, created_at desc)`,
+
       // RLS policies
       `alter table public.community_comments enable row level security`,
       `alter table public.accessibility_contributions enable row level security`,
       `alter table public.saved_places enable row level security`,
+      `alter table public.place_reviews enable row level security`,
       `grant select, insert on public.community_comments to authenticated`,
       `grant select, insert on public.accessibility_contributions to authenticated`,
       `grant select, insert, delete on public.saved_places to authenticated`,
+      `grant select on public.place_reviews to anon, authenticated`,
+      `grant insert, update, delete on public.place_reviews to authenticated`,
 
       `drop policy if exists "Users can read own comments" on public.community_comments`,
       `create policy "Users can read own comments" on public.community_comments for select to authenticated using ((select auth.uid()) = user_id)`,
@@ -367,6 +428,18 @@ export async function ensureActivityTablesExist(): Promise<void> {
 
       `drop policy if exists "Users can manage own saved places" on public.saved_places`,
       `create policy "Users can manage own saved places" on public.saved_places for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id)`,
+
+      `drop policy if exists "Anyone can read place reviews" on public.place_reviews`,
+      `create policy "Anyone can read place reviews" on public.place_reviews for select using (true)`,
+
+      `drop policy if exists "Users can insert own reviews" on public.place_reviews`,
+      `create policy "Users can insert own reviews" on public.place_reviews for insert to authenticated with check ((select auth.uid()) = user_id)`,
+
+      `drop policy if exists "Users can update own reviews" on public.place_reviews`,
+      `create policy "Users can update own reviews" on public.place_reviews for update to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id)`,
+
+      `drop policy if exists "Users can delete own reviews" on public.place_reviews`,
+      `create policy "Users can delete own reviews" on public.place_reviews for delete to authenticated using ((select auth.uid()) = user_id)`,
     ];
 
     for (const sql of statements) {
@@ -406,6 +479,19 @@ export function createPrismaActivityStore(): UserActivityStore {
     created_at: Date;
   };
 
+  type RawReviewRow = {
+    id: string;
+    user_id: string;
+    place_id: string;
+    place_name: string | null;
+    place_address: string | null;
+    place_category: string | null;
+    rating: number;
+    comment: string;
+    photos: string[];
+    created_at: Date;
+  };
+
   return {
     async listByUser(userId: string, options?: Partial<ActivityQueryOptions>) {
       await ensureActivityTablesExist();
@@ -416,6 +502,7 @@ export function createPrismaActivityStore(): UserActivityStore {
 
       let comments: CommentActivityRecord[] = [];
       let contributions: ContributionActivityRecord[] = [];
+      let reviews: ReviewActivityRecord[] = [];
 
       if (type === 'all' || type === 'comment') {
         const commentRows = await db.$queryRaw<RawCommentRow[]>`
@@ -478,28 +565,73 @@ export function createPrismaActivityStore(): UserActivityStore {
         }));
       }
 
+      if (type === 'all' || type === 'review') {
+        const reviewRows = await db.$queryRaw<RawReviewRow[]>`
+          SELECT 
+            r.id,
+            r.user_id,
+            r.place_id,
+            COALESCE(pl.name, 'Lokasi Fasilitas Publik') AS place_name,
+            COALESCE(pl.address, '') AS place_address,
+            COALESCE(pl.category, 'Umum') AS place_category,
+            r.rating,
+            r.comment,
+            r.photos,
+            r.created_at
+          FROM public.place_reviews r
+          LEFT JOIN public.places pl ON pl.id = r.place_id
+          WHERE r.user_id = ${userId}::uuid
+          ORDER BY r.created_at DESC
+          LIMIT 100`;
+
+        reviews = reviewRows.map((r) => ({
+          id: r.id,
+          userId: r.user_id,
+          type: 'review',
+          placeId: r.place_id,
+          placeName: r.place_name ?? 'Lokasi Fasilitas Publik',
+          placeAddress: r.place_address ?? '',
+          placeCategory: r.place_category ?? 'Umum',
+          rating: r.rating,
+          comment: r.comment,
+          photos: Array.isArray(r.photos) ? r.photos : [],
+          createdAt: r.created_at.toISOString(),
+        }));
+      }
+
       // Summary counts
       const [commentCountResult] = await db.$queryRaw<{ count: bigint }[]>`
         SELECT COUNT(*)::bigint AS count FROM public.community_comments WHERE user_id = ${userId}::uuid`;
       const [contributionCountResult] = await db.$queryRaw<{ count: bigint }[]>`
         SELECT COUNT(*)::bigint AS count FROM public.accessibility_contributions WHERE user_id = ${userId}::uuid`;
+      const [reviewCountResult] = await db.$queryRaw<{ count: bigint }[]>`
+        SELECT COUNT(*)::bigint AS count FROM public.place_reviews WHERE user_id = ${userId}::uuid`;
 
       const totalComments = Number(commentCountResult?.count ?? 0);
       const totalContributions = Number(contributionCountResult?.count ?? 0);
+      const totalReviews = Number(reviewCountResult?.count ?? 0);
 
-      const merged: UserActivityRecord[] = [...comments, ...contributions];
+      const merged: UserActivityRecord[] = [...comments, ...contributions, ...reviews];
       merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-      const total = type === 'comment' ? totalComments : type === 'contribution' ? totalContributions : totalComments + totalContributions;
+      const total =
+        type === 'comment'
+          ? totalComments
+          : type === 'contribution'
+          ? totalContributions
+          : type === 'review'
+          ? totalReviews
+          : totalComments + totalContributions + totalReviews;
       const paged = merged.slice(offset, offset + limit);
 
       return {
         items: paged,
         total,
         summary: {
-          totalActivities: totalComments + totalContributions,
+          totalActivities: totalComments + totalContributions + totalReviews,
           totalComments,
           totalContributions,
+          ...(totalReviews > 0 ? { totalReviews } : {}),
         },
       };
     },
@@ -598,14 +730,18 @@ export function createPrismaActivityStore(): UserActivityStore {
         SELECT COUNT(*)::bigint AS count FROM public.community_comments WHERE user_id = ${userId}::uuid`;
       const [contributionCountResult] = await db.$queryRaw<{ count: bigint }[]>`
         SELECT COUNT(*)::bigint AS count FROM public.accessibility_contributions WHERE user_id = ${userId}::uuid`;
+      const [reviewCountResult] = await db.$queryRaw<{ count: bigint }[]>`
+        SELECT COUNT(*)::bigint AS count FROM public.place_reviews WHERE user_id = ${userId}::uuid`;
 
       const totalComments = Number(commentCountResult?.count ?? 0);
       const totalContributions = Number(contributionCountResult?.count ?? 0);
+      const totalReviews = Number(reviewCountResult?.count ?? 0);
 
       return {
-        totalActivities: totalComments + totalContributions,
+        totalActivities: totalComments + totalContributions + totalReviews,
         totalComments,
         totalContributions,
+        ...(totalReviews > 0 ? { totalReviews } : {}),
       };
     },
 
@@ -711,17 +847,21 @@ export function createPrismaActivityStore(): UserActivityStore {
         SELECT COUNT(*)::bigint AS count FROM public.community_comments WHERE user_id = ${userId}::uuid`;
       const [contributionCountResult] = await db.$queryRaw<{ count: bigint }[]>`
         SELECT COUNT(*)::bigint AS count FROM public.accessibility_contributions WHERE user_id = ${userId}::uuid`;
+      const [reviewCountResult] = await db.$queryRaw<{ count: bigint }[]>`
+        SELECT COUNT(*)::bigint AS count FROM public.place_reviews WHERE user_id = ${userId}::uuid`;
       const [savedCountResult] = await db.$queryRaw<{ count: bigint }[]>`
         SELECT COUNT(*)::bigint AS count FROM public.saved_places WHERE user_id = ${userId}::uuid`;
 
       const totalComments = Number(commentCountResult?.count ?? 0);
       const totalContributions = Number(contributionCountResult?.count ?? 0);
+      const totalReviews = Number(reviewCountResult?.count ?? 0);
       const totalSavedPlaces = Number(savedCountResult?.count ?? 0);
 
       return {
-        totalActivities: totalComments + totalContributions,
+        totalActivities: totalComments + totalContributions + totalReviews,
         totalComments,
         totalContributions,
+        ...(totalReviews > 0 ? { totalReviews } : {}),
         totalSavedPlaces,
       };
     },
