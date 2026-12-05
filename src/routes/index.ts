@@ -6,6 +6,7 @@ import { adminCardApplicationsRouter } from './admin-card-applications.js';
 import { adminPlacesRouter } from './admin-places.js';
 import { aiChatRouter } from './ai-chat.js';
 import { cardApplicationsRouter } from './card-applications.js';
+import { placeReviewsRouter } from './place-reviews.js';
 import { placesRouter } from './places.js';
 import { userActivitiesRouter } from './user-activities.js';
 import { whatsappRouter } from './whatsapp.js';
@@ -18,6 +19,7 @@ router.use('/api', cardApplicationsRouter);
 router.use('/api', adminCardApplicationsRouter);
 router.use('/api', userActivitiesRouter);
 router.use('/api', adminPlacesRouter);
+router.use('/api', placeReviewsRouter);
 router.use('/api', placesRouter);
 
 router.get('/', (_req, res) => {
