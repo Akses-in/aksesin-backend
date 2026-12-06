@@ -79,6 +79,8 @@ test('PBI-11: input tidak valid ditolak 400 dengan pesan Bahasa Indonesia per fi
     [{ facility: 'toilet', note: '            ' }, 'Catatan tidak boleh kosong.'],
     [{ facility: 'toilet', note: 'a'.repeat(1001) }, 'Catatan maksimal 1000 karakter.'],
     [{ facility: 'toilet' }, 'Catatan wajib diisi.'],
+    // 5 emoji = 10 unit UTF-16 tetapi hanya 5 karakter, sama seperti hitungan char_length di database.
+    [{ facility: 'toilet', note: '\u{1F44D}'.repeat(5) }, 'Catatan minimal 10 karakter.'],
   ];
   for (const [body, message] of cases) {
     const response = await request(app).post(notesPath()).set('Authorization', 'Bearer a').send(body as object).expect(400);
@@ -87,6 +89,8 @@ test('PBI-11: input tidak valid ditolak 400 dengan pesan Bahasa Indonesia per fi
   }
   await request(app).post(notesPath()).set('Authorization', 'Bearer a')
     .send({ facility: 'toilet', note: 'a'.repeat(1000) }).expect(201);
+  await request(app).post(notesPath()).set('Authorization', 'Bearer a')
+    .send({ facility: 'toilet', note: '\u{1F44D}'.repeat(1000) }).expect(201);
   const badPlace = await request(app).post('/api/places/bukan-uuid/notes').set('Authorization', 'Bearer a').send(validNote).expect(400);
   assert.equal(badPlace.body.error.details[0].message, 'ID tempat tidak valid.');
 });

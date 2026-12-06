@@ -28,12 +28,16 @@ const facilitySchema = z.enum(NOTE_FACILITIES, {
   error: (issue) => (issue.input === undefined ? 'Pilih fasilitas.' : 'Fasilitas tidak dikenal.'),
 });
 
+const characterCount = (value: string) => Array.from(value).length;
+
 const noteTextSchema = z
   .string({ error: (issue) => (issue.input === undefined ? 'Catatan wajib diisi.' : 'Catatan harus berupa teks.') })
   .trim()
   .min(1, 'Catatan tidak boleh kosong.')
-  .min(10, 'Catatan minimal 10 karakter.')
-  .max(1000, 'Catatan maksimal 1000 karakter.');
+  // Panjang dihitung per karakter, bukan unit UTF-16, supaya sama dengan char_length
+  // di constraint database. Tanpa ini, catatan berisi emoji bisa lolos Zod lalu ditolak database.
+  .refine((value) => characterCount(value) >= 10, 'Catatan minimal 10 karakter.')
+  .refine((value) => characterCount(value) <= 1000, 'Catatan maksimal 1000 karakter.');
 
 export const createNoteSchema = z.strictObject({
   facility: facilitySchema,
