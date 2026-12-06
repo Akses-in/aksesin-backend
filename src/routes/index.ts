@@ -7,6 +7,7 @@ import { adminPlacesRouter } from './admin-places.js';
 import { aiChatRouter } from './ai-chat.js';
 import { cardApplicationsRouter } from './card-applications.js';
 import { placeNotesRouter } from './place-notes.js';
+import { placePhotosRouter } from './place-photos.js';
 import { placeReviewsRouter } from './place-reviews.js';
 import { placesRouter } from './places.js';
 import { userActivitiesRouter } from './user-activities.js';
@@ -24,6 +25,7 @@ router.use('/api', placeReviewsRouter);
 router.use('/api', placesRouter);
 // Dipasang setelah placesRouter supaya /places/search ditangani lebih dulu.
 router.use('/api', placeNotesRouter);
+router.use('/api', placePhotosRouter);
 
 router.get('/', (_req, res) => {
   res.json({ name: 'aksesin-backend', status: 'ok' });
