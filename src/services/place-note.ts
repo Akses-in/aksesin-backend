@@ -64,6 +64,17 @@ export const placeNoteParamsSchema = z.strictObject({
   noteId: z.uuid({ message: 'ID catatan tidak valid.' }),
 });
 
+export const MAX_MY_NOTES_LIMIT = 100;
+
+export const myNotesQuerySchema = z.strictObject({
+  limit: z.coerce
+    .number({ message: 'Batas jumlah catatan harus berupa angka.' })
+    .int({ message: 'Batas jumlah catatan harus berupa angka.' })
+    .min(1, { message: 'Batas jumlah catatan minimal 1.' })
+    .max(MAX_MY_NOTES_LIMIT, { message: `Maksimal ${MAX_MY_NOTES_LIMIT} catatan per permintaan.` })
+    .default(30),
+});
+
 export interface StoredPlaceNote {
   id: string;
   placeId: string;
@@ -87,9 +98,23 @@ export interface PlaceNoteView {
   isMine: boolean;
 }
 
+// Catatan milik pengguna sendiri untuk riwayat aktivitas, lengkap dengan nama tempatnya.
+export interface MyPlaceNote {
+  id: string;
+  placeId: string;
+  placeName: string;
+  placeCategory: string;
+  placeAddress: string;
+  facility: NoteFacility;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PlaceNoteStore {
   placeExists(placeId: string): Promise<boolean>;
   listByPlace(placeId: string, limit: number): Promise<StoredPlaceNote[]>;
+  listByUser(userId: string, limit: number): Promise<MyPlaceNote[]>;
   insertWithinLimit(input: { userId: string; placeId: string } & CreateNoteInput, limit: number): Promise<StoredPlaceNote | null>;
   getById(noteId: string): Promise<StoredPlaceNote | null>;
   update(noteId: string, userId: string, patch: UpdateNoteInput): Promise<StoredPlaceNote | null>;
@@ -133,6 +158,10 @@ export function createPlaceNoteService(store: PlaceNoteStore) {
       await requirePlace(placeId);
       const notes = await store.listByPlace(placeId, MAX_NOTES_LISTED_PER_PLACE);
       return notes.map((note) => toView(note, viewerId));
+    },
+
+    listMine(actorId: string, limit: number): Promise<MyPlaceNote[]> {
+      return store.listByUser(actorId, limit);
     },
 
     async add(actorId: string, placeId: string, input: CreateNoteInput): Promise<PlaceNoteView> {
@@ -194,6 +223,7 @@ export function createInMemoryPlaceNoteStore(seed: {
   placeIds: string[];
   userNames?: Record<string, string | null>;
   notes?: StoredPlaceNote[];
+  places?: Record<string, { name: string; category: string; address: string }>;
 }): PlaceNoteStore & { all(): StoredPlaceNote[] } {
   const places = new Set(seed.placeIds);
   const notes = new Map<string, Omit<StoredPlaceNote, 'authorFullName'>>(
@@ -217,6 +247,16 @@ export function createInMemoryPlaceNoteStore(seed: {
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
         .slice(0, limit)
         .map(withName);
+    },
+    async listByUser(userId, limit) {
+      return [...notes.values()]
+        .filter((note) => note.userId === userId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+        .slice(0, limit)
+        .map(({ userId: _owner, ...note }) => {
+          const place = seed.places?.[note.placeId];
+          return { ...note, placeName: place?.name ?? '', placeCategory: place?.category ?? '', placeAddress: place?.address ?? '' };
+        });
     },
     async insertWithinLimit({ userId, placeId, facility, note }, limit) {
       const count = [...notes.values()].filter((item) => item.userId === userId && item.placeId === placeId).length;
@@ -293,6 +333,38 @@ export function createPrismaPlaceNoteStore(): PlaceNoteStore {
         ORDER BY n.created_at DESC, n.id DESC
         LIMIT ${limit}::int`;
       return rows.map(mapNote);
+    },
+
+    async listByUser(userId, limit) {
+      const rows = await getPrisma().$queryRaw<Array<{
+        id: string;
+        place_id: string;
+        place_name: string;
+        place_category: string;
+        place_address: string;
+        facility: NoteFacility;
+        note: string;
+        created_at: Date;
+        updated_at: Date;
+      }>>`
+        SELECT n.id, n.place_id, n.facility, n.note, n.created_at, n.updated_at,
+          p.name AS place_name, p.category AS place_category, p.address AS place_address
+        FROM public.place_experience_notes AS n
+        JOIN public.places AS p ON p.id = n.place_id
+        WHERE n.user_id = ${userId}::uuid
+        ORDER BY n.created_at DESC, n.id DESC
+        LIMIT ${limit}::int`;
+      return rows.map((row) => ({
+        id: row.id,
+        placeId: row.place_id,
+        placeName: row.place_name,
+        placeCategory: row.place_category,
+        placeAddress: row.place_address,
+        facility: row.facility,
+        note: row.note,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+      }));
     },
 
     // Batas jumlah dicek di statement yang sama dengan insert.

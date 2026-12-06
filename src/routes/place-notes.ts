@@ -6,6 +6,7 @@ import {
   createNoteSchema,
   createPlaceNoteService,
   createPrismaPlaceNoteStore,
+  myNotesQuerySchema,
   placeNoteParamsSchema,
   placeNotesParamsSchema,
   toPlaceNoteError,
@@ -16,7 +17,8 @@ import {
 
 type Handler = (req: Request, res: Response) => Promise<void>;
 
-// PBI-11: catatan pengalaman per fasilitas di /api/places/:id/notes.
+// PBI-11: catatan pengalaman per fasilitas di /api/places/:id/notes,
+// ditambah /api/me/place-notes untuk riwayat aktivitas pemilik catatan.
 export function createPlaceNotesRouter(options?: {
   store?: PlaceNoteStore;
   authResolver?: AuthResolver;
@@ -98,6 +100,15 @@ export function createPlaceNotesRouter(options?: {
     await getService().remove(actor.id, id, noteId);
     res.set('Cache-Control', 'no-store');
     res.json({ data: { id: noteId, deleted: true } });
+  }));
+
+  // GET /api/me/place-notes: catatan milik pengguna sendiri untuk halaman riwayat aktivitas.
+  router.get('/me/place-notes', handle(async (req, res) => {
+    const actor = await requireActor(req);
+    const { limit } = myNotesQuerySchema.parse(req.query);
+    const items = await getService().listMine(actor.id, limit);
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ data: { items } });
   }));
 
   return router;

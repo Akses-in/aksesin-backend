@@ -19,6 +19,10 @@ function setup() {
   const store = createInMemoryPlaceNoteStore({
     placeIds: [PLACE_1, PLACE_2],
     userNames: { [USER_A]: 'Naufal Adya Pradana', [USER_B]: 'Demas', [ADMIN]: '' },
+    places: {
+      [PLACE_1]: { name: 'Museum Nasional', category: 'wisata dan budaya', address: 'Jl. Medan Merdeka Barat' },
+      [PLACE_2]: { name: 'Taman Suropati', category: 'taman', address: '' },
+    },
   });
   const app = express();
   app.use(express.json());
@@ -188,4 +192,32 @@ test('PBI-11: daftar catatan publik, terbaru dulu, dan menandai milik sendiri de
 
   const empty = await request(app).get(notesPath(PLACE_2)).expect(200);
   assert.deepEqual(empty.body.data.items, []);
+});
+
+test('H6: riwayat catatan milik sendiri lengkap dengan nama tempat', async () => {
+  const { app } = setup();
+  await request(app).post(notesPath()).set('Authorization', 'Bearer a').send(validNote).expect(201);
+  await request(app).post(notesPath(PLACE_2)).set('Authorization', 'Bearer a')
+    .send({ facility: 'parking', note: 'Parkir difabel ada di sisi utara taman.' }).expect(201);
+  await request(app).post(notesPath()).set('Authorization', 'Bearer b')
+    .send({ facility: 'entrance', note: 'Catatan milik pengguna lain tidak ikut tampil.' }).expect(201);
+
+  const mine = await request(app).get('/api/me/place-notes').set('Authorization', 'Bearer a').expect(200);
+  assert.equal(mine.headers['cache-control'], 'private, no-store');
+  const items = mine.body.data.items;
+  assert.deepEqual(items.map((n: { placeName: string; facility: string }) => [n.placeName, n.facility]), [
+    ['Taman Suropati', 'parking'],
+    ['Museum Nasional', 'toilet'],
+  ]);
+  assert.equal(items[1].placeCategory, 'wisata dan budaya');
+  assert.equal(items.some((n: object) => 'userId' in n), false);
+
+  const limited = await request(app).get('/api/me/place-notes?limit=1').set('Authorization', 'Bearer a').expect(200);
+  assert.equal(limited.body.data.items.length, 1);
+
+  await request(app).get('/api/me/place-notes').expect(401);
+  for (const query of ['limit=0', 'limit=101', 'limit=abc', 'user=b']) {
+    const response = await request(app).get(`/api/me/place-notes?${query}`).set('Authorization', 'Bearer a').expect(400);
+    assert.equal(response.body.error.code, 'VALIDATION_ERROR', query);
+  }
 });
