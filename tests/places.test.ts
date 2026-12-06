@@ -100,6 +100,7 @@ test('PBI-05: skema database belum diterapkan dibalas 503 yang jelas', async () 
         });
       },
       search: async () => [],
+      getById: async () => null,
     },
   }));
   app.use(errorHandler);
