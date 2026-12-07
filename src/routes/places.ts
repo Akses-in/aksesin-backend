@@ -6,6 +6,7 @@ import {
 } from "../services/place-import.js";
 import {
   createPrismaPublicPlacesReader,
+  placeIdParamSchema,
   publicPlacesQuerySchema,
   publicPlacesSearchQuerySchema,
   type PublicPlacesReader,
@@ -70,6 +71,32 @@ export function createPlacesRouter(options?: {
       const result = await getReader().listInBounds(query);
       res.set("Cache-Control", "public, max-age=60");
       res.json({ data: result });
+    } catch (error) {
+      const domainError = toPlaceImportError(error);
+      if (!domainError) {
+        next(error);
+        return;
+      }
+      res
+        .status(domainError.status)
+        .json({
+          error: { code: domainError.code, message: domainError.message },
+        });
+    }
+  });
+
+  // PBI-11: GET /api/places/:id
+  // Detail publik satu tempat beserta waktu pembaruan terakhir. Didaftarkan setelah
+  // /places/search supaya kata "search" tidak terbaca sebagai ID tempat.
+  router.get("/places/:id", async (req, res, next) => {
+    try {
+      const { id } = placeIdParamSchema.parse(req.params);
+      const place = await getReader().getById(id);
+      if (!place) {
+        throw new PlaceImportError(404, "PLACE_NOT_FOUND", "Tempat tidak ditemukan.");
+      }
+      res.set("Cache-Control", "public, max-age=60");
+      res.json({ data: place });
     } catch (error) {
       const domainError = toPlaceImportError(error);
       if (!domainError) {
