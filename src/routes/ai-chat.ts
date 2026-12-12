@@ -194,6 +194,33 @@ export function createAiChatRouter(
     }
   });
 
+  // 7. PATCH /api/ai-chat/sessions/:id/messages/:messageId - Mengedit dan mengirim ulang pertanyaan terbaru
+  router.patch('/sessions/:id/messages/:messageId', async (req: Request, res: Response) => {
+    try {
+      const userId = await requireAuth(req, res);
+      if (!userId) return;
+
+      const sessionId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const messageId = Array.isArray(req.params.messageId)
+        ? req.params.messageId[0]
+        : req.params.messageId;
+
+      if (!sessionId || !messageId) {
+        res.status(400).json({ error: 'Bad Request', message: 'ID percakapan dan ID pesan diperlukan.' });
+        return;
+      }
+
+      const body = sendMessageSchema.parse(req.body ?? {});
+      const result = await service.editAndResendMessage(userId, sessionId, messageId, body.message);
+      res.json({
+        data: result,
+        message: 'Pertanyaan berhasil diperbarui dan dikirim ulang.',
+      });
+    } catch (error) {
+      handleErrors(res, error);
+    }
+  });
+
   return router;
 }
 
