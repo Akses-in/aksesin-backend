@@ -10,6 +10,88 @@ import {
 
 export const MAX_PLACES_PER_REQUEST = 500;
 
+export const SEARCH_CATEGORIES = [
+  'kesehatan',
+  'pendidikan',
+  'transportasi',
+  'perbelanjaan',
+  'taman',
+  'layanan publik',
+  'keuangan',
+  'wisata dan budaya',
+  'tempat ibadah',
+  'lainnya',
+] as const;
+export type SearchCategory = (typeof SEARCH_CATEGORIES)[number];
+
+export const SEARCH_FEATURES = [
+  'wheelchair',
+  'toilets:wheelchair',
+  'ramp',
+  'elevator',
+  'tactile_paving',
+  'capacity:disabled',
+] as const;
+export type SearchFeature = (typeof SEARCH_FEATURES)[number];
+
+export const SEARCH_SORT_OPTIONS = ['relevance', 'distance', 'status'] as const;
+export type SearchSortOption = (typeof SEARCH_SORT_OPTIONS)[number];
+
+export const DISTANCE_FALLBACK_NOTICE =
+  'Lokasi belum tersedia. Hasil diurutkan berdasarkan status aksesibilitas.';
+
+const searchCategorySet = new Set<string>(SEARCH_CATEGORIES);
+const searchFeatureSet = new Set<string>(SEARCH_FEATURES);
+
+export function normalizeSearchCategory(value: string): SearchCategory | null {
+  const normalized = value.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (normalized === 'pusat perbelanjaan') return 'perbelanjaan';
+  return searchCategorySet.has(normalized) ? (normalized as SearchCategory) : null;
+}
+
+export function matchesPlaceCategory(placeCategory: string, selectedCategory: SearchCategory): boolean {
+  const normalized = placeCategory.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (normalized === selectedCategory) return true;
+  if (selectedCategory === 'perbelanjaan' && normalized === 'pusat perbelanjaan') return true;
+  return false;
+}
+
+function isAvailableFlag(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'yes' || normalized === 'designated';
+}
+
+export function matchesSearchFeature(
+  attributes: AccessibilityAttributes,
+  feature: SearchFeature,
+): boolean {
+  if (feature === 'ramp') {
+    return isAvailableFlag(attributes.ramp) || isAvailableFlag(attributes['ramp:wheelchair']);
+  }
+  if (feature === 'capacity:disabled') {
+    const raw = attributes['capacity:disabled']?.trim();
+    if (!raw) return false;
+    return isAvailableFlag(raw) || (/^\d+$/.test(raw) && Number(raw) > 0);
+  }
+  return isAvailableFlag(attributes[feature]);
+}
+
+export function haversineDistanceMeters(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return Math.round(6_371_000 * 2 * Math.asin(Math.sqrt(Math.min(1, a))));
+}
+
 const bboxMessage = 'bbox harus berformat minLon,minLat,maxLon,maxLat.';
 
 // bbox mengikuti urutan GeoJSON: bujur dulu, lalu lintang.
@@ -27,11 +109,99 @@ export const publicPlacesQuerySchema = z.strictObject({
 });
 export type PublicPlacesQuery = z.infer<typeof publicPlacesQuerySchema>;
 
-export const publicPlacesSearchQuerySchema = z.strictObject({
-  q: z.string().trim().min(1, 'Kata kunci pencarian tidak boleh kosong.').max(100),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
-});
+const searchCategoryInputSchema = z
+  .string({ message: 'Kategori tempat harus berupa teks.' })
+  .trim()
+  .min(1, 'Kategori tempat tidak valid.')
+  .transform((value) => normalizeSearchCategory(value))
+  .refine((value): value is SearchCategory => value !== null, {
+    message: 'Kategori tempat tidak dikenal.',
+  });
+
+const searchFeaturesInputSchema = z
+  .union([z.string(), z.array(z.string())])
+  .transform((input) => {
+    const raw = Array.isArray(input) ? input : [input];
+    return raw
+      .flatMap((entry) => entry.split(','))
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+  })
+  .refine(
+    (values) => values.every((value) => searchFeatureSet.has(value)),
+    { message: 'Fasilitas aksesibilitas tidak dikenal.' },
+  )
+  .transform((values): SearchFeature[] => {
+    const unique = new Set(values);
+    return SEARCH_FEATURES.filter((feature) => unique.has(feature));
+  });
+
+const finiteCoordinateSchema = (min: number, max: number, label: string) =>
+  z.preprocess(
+    (value) => (typeof value === 'string' ? value.trim() : value),
+    z.coerce
+      .number({ message: `${label} harus berupa angka.` })
+      .refine(Number.isFinite, { message: `${label} harus berupa angka.` })
+      .min(min, { message: `${label} di luar rentang geografis.` })
+      .max(max, { message: `${label} di luar rentang geografis.` }),
+  );
+
+export const publicPlacesSearchQuerySchema = z
+  .strictObject({
+    q: z
+      .string({ message: 'Kata kunci pencarian harus berupa teks.' })
+      .trim()
+      .max(100, 'Kata kunci pencarian maksimal 100 karakter.')
+      .optional(),
+    category: searchCategoryInputSchema.optional(),
+    features: searchFeaturesInputSchema.optional().default([]),
+    status: z
+      .enum(ACCESSIBILITY_STATUSES, { message: 'Status aksesibilitas tidak dikenal.' })
+      .optional(),
+    sort: z
+      .enum(SEARCH_SORT_OPTIONS, { message: 'Pilihan urutan hasil tidak dikenal.' })
+      .default('relevance'),
+    lat: finiteCoordinateSchema(-90, 90, 'Lintang (lat)').optional(),
+    lng: finiteCoordinateSchema(-180, 180, 'Bujur (lng)').optional(),
+    limit: z.coerce
+      .number({ message: 'Batas jumlah hasil harus berupa angka.' })
+      .int({ message: 'Batas jumlah hasil harus berupa bilangan bulat.' })
+      .min(1, 'Batas jumlah hasil minimal 1.')
+      .max(50, 'Maksimal 50 tempat per pencarian.')
+      .default(20),
+  })
+  .superRefine((data, ctx) => {
+    const hasLat = data.lat !== undefined;
+    const hasLng = data.lng !== undefined;
+    if (hasLat !== hasLng) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [hasLat ? 'lng' : 'lat'],
+        message: 'Koordinat lat dan lng harus diisi bersamaan.',
+      });
+    }
+    const hasKeyword = Boolean(data.q && data.q.length > 0);
+    if (!hasKeyword && !data.category && data.features.length === 0 && !data.status) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['q'],
+        message: 'Masukkan kata kunci pencarian atau pilih minimal satu filter.',
+      });
+    }
+  });
 export type PublicPlacesSearchQuery = z.infer<typeof publicPlacesSearchQuerySchema>;
+
+export interface PublicSearchPlace extends PublicPlace {
+  distanceMeters: number | null;
+}
+
+export interface PublicPlacesSearchResult {
+  items: PublicSearchPlace[];
+  total: number;
+  appliedSort: SearchSortOption;
+  distanceFallback: boolean;
+  notice: string | null;
+}
 
 // Hanya data yang aman untuk publik. Jumlah pengguna yang menyimpan tempat tidak disertakan.
 export interface PublicPlace {
@@ -93,6 +263,7 @@ export interface PlaceActivityTimes {
 export interface PublicPlacesReader {
   listInBounds(query: PublicPlacesQuery): Promise<PublicPlacesResult>;
   search(query: PublicPlacesSearchQuery): Promise<PublicPlace[]>;
+  searchPlaces?(query: PublicPlacesSearchQuery): Promise<PublicPlacesSearchResult>;
   getById(id: string): Promise<PlaceDetail | null>;
 }
 
@@ -132,21 +303,92 @@ export function createInMemoryPublicPlacesReader(
         .sort(comparePlaces);
       return { items: matches.slice(0, limit), truncated: matches.length > limit };
     },
-    async search({ q, limit }) {
-      const lower = q.toLowerCase();
-      const matches = places.filter((p) =>
-        p.name.toLowerCase().includes(lower) ||
-        p.address.toLowerCase().includes(lower) ||
-        p.category.toLowerCase().includes(lower)
-      );
-      matches.sort((a, b) => {
-        const aName = a.name.toLowerCase();
-        const bName = b.name.toLowerCase();
-        const aScore = aName === lower ? 0 : aName.startsWith(lower) ? 1 : 2;
-        const bScore = bName === lower ? 0 : bName.startsWith(lower) ? 1 : 2;
-        return aScore - bScore || comparePlaces(a, b);
+    async search(query) {
+      const result = await this.searchPlaces!(query);
+      return result.items;
+    },
+    async searchPlaces({ q, category, features, status, sort, lat, lng, limit }) {
+      const keyword = q?.trim() ?? '';
+      const lower = keyword.toLowerCase();
+      const hasCoords = lat !== undefined && lng !== undefined;
+      const distanceFallback = sort === 'distance' && !hasCoords;
+      const appliedSort: SearchSortOption = distanceFallback ? 'status' : sort;
+
+      const matched = places
+        .filter((place) => {
+          if (lower) {
+            const inText =
+              place.name.toLowerCase().includes(lower) ||
+              place.address.toLowerCase().includes(lower) ||
+              place.category.toLowerCase().includes(lower);
+            if (!inText) return false;
+          }
+          if (category && !matchesPlaceCategory(place.category, category)) return false;
+          if (status && place.accessibilityStatus !== status) return false;
+          if (features.length > 0) {
+            const attrs = place.accessibilityAttributes ?? {};
+            if (!features.every((feature) => matchesSearchFeature(attrs, feature))) return false;
+          }
+          return true;
+        })
+        .map((place): PublicSearchPlace => {
+          const placeHasCoords =
+            typeof place.latitude === 'number' &&
+            Number.isFinite(place.latitude) &&
+            typeof place.longitude === 'number' &&
+            Number.isFinite(place.longitude);
+          return {
+            ...structuredClone(place),
+            distanceMeters:
+              hasCoords && placeHasCoords
+                ? haversineDistanceMeters(lat, lng, place.latitude, place.longitude)
+                : null,
+          };
+        });
+
+      const relevanceRank = (place: PublicSearchPlace): number => {
+        if (!lower) return 0;
+        const nameLower = place.name.toLowerCase();
+        if (nameLower === lower) return 0;
+        if (nameLower.startsWith(lower)) return 1;
+        if (nameLower.includes(lower)) return 2;
+        return 3;
+      };
+
+      const distanceValue = (place: PublicSearchPlace) =>
+        place.distanceMeters ?? Number.MAX_SAFE_INTEGER;
+
+      matched.sort((a, b) => {
+        if (appliedSort === 'distance') {
+          return (
+            distanceValue(a) - distanceValue(b) ||
+            comparePlaces(a, b)
+          );
+        }
+        if (appliedSort === 'status') {
+          return (
+            statusRank[a.accessibilityStatus] - statusRank[b.accessibilityStatus] ||
+            distanceValue(a) - distanceValue(b) ||
+            a.name.localeCompare(b.name) ||
+            a.id.localeCompare(b.id)
+          );
+        }
+        return (
+          relevanceRank(a) - relevanceRank(b) ||
+          statusRank[a.accessibilityStatus] - statusRank[b.accessibilityStatus] ||
+          distanceValue(a) - distanceValue(b) ||
+          a.name.localeCompare(b.name) ||
+          a.id.localeCompare(b.id)
+        );
       });
-      return matches.slice(0, limit);
+
+      return {
+        items: matched.slice(0, limit),
+        total: matched.length,
+        appliedSort,
+        distanceFallback,
+        notice: distanceFallback ? DISTANCE_FALLBACK_NOTICE : null,
+      };
     },
   };
 }
@@ -170,6 +412,11 @@ type PublicPlaceRow = {
 type PlaceDetailRow = Omit<PublicPlaceRow, 'latitude' | 'longitude'> & {
   latitude: number | null;
   longitude: number | null;
+};
+
+type PublicSearchPlaceRow = PublicPlaceRow & {
+  total_count: number;
+  distance_meters: number | null;
 };
 
 export function createPrismaPublicPlacesReader(): PublicPlacesReader {
@@ -256,47 +503,135 @@ export function createPrismaPublicPlacesReader(): PublicPlacesReader {
         truncated: rows.length > limit,
       };
     },
-    async search({ q, limit }) {
-      const searchTerm = `%${q}%`;
-      const exactTerm = q;
-      const prefixTerm = `${q}%`;
+    async search(query) {
+      const result = await this.searchPlaces!(query);
+      return result.items;
+    },
+    async searchPlaces({ q, category, features, status, sort, lat, lng, limit }) {
+      const keyword = q?.trim() ?? '';
+      const searchTerm = keyword ? `%${keyword}%` : null;
+      const exactTerm = keyword || null;
+      const prefixTerm = keyword ? `${keyword}%` : null;
+      const categoryFilter = category ?? null;
+      const statusFilter = status ?? null;
+      const latParam = lat ?? null;
+      const lngParam = lng ?? null;
+      const hasCoords = latParam !== null && lngParam !== null;
+      const distanceFallback = sort === 'distance' && !hasCoords;
+      const appliedSort: SearchSortOption = distanceFallback ? 'status' : sort;
 
-      const rows = await getPrisma().$queryRaw<PublicPlaceRow[]>`
-        SELECT id, name, category, address, latitude, longitude,
-          accessibility_status, accessibility_attributes, data_source,
-          osm_type, osm_id::text AS osm_id, source_updated_at, updated_at
-        FROM public.places
-        WHERE (
-          name ILIKE ${searchTerm}
-          OR address ILIKE ${searchTerm}
-          OR category ILIKE ${searchTerm}
+      const featureSet = new Set(features);
+      const needWheelchair = featureSet.has('wheelchair');
+      const needToilet = featureSet.has('toilets:wheelchair');
+      const needRamp = featureSet.has('ramp');
+      const needElevator = featureSet.has('elevator');
+      const needTactile = featureSet.has('tactile_paving');
+      const needParking = featureSet.has('capacity:disabled');
+
+      const rows = await getPrisma().$queryRaw<PublicSearchPlaceRow[]>`
+        WITH matched AS (
+          SELECT
+            id, name, category, address, latitude, longitude,
+            accessibility_status, accessibility_attributes, data_source,
+            osm_type, osm_id::text AS osm_id, source_updated_at, updated_at,
+            CASE
+              WHEN ${latParam}::float8 IS NOT NULL
+                AND ${lngParam}::float8 IS NOT NULL
+                AND latitude IS NOT NULL
+                AND longitude IS NOT NULL
+              THEN ROUND(
+                6371000 * 2 * ASIN(SQRT(LEAST(1.0,
+                  POWER(SIN(RADIANS(latitude - ${latParam}::float8) / 2), 2) +
+                  COS(RADIANS(${latParam}::float8)) * COS(RADIANS(latitude)) *
+                  POWER(SIN(RADIANS(longitude - ${lngParam}::float8) / 2), 2)
+                )))
+              )::int
+              ELSE NULL
+            END AS distance_meters,
+            CASE accessibility_status
+              WHEN 'accessible' THEN 0
+              WHEN 'partial' THEN 1
+              ELSE 2
+            END AS status_rank,
+            CASE
+              WHEN ${exactTerm}::text IS NULL THEN 0
+              WHEN name ILIKE ${exactTerm} THEN 0
+              WHEN name ILIKE ${prefixTerm} THEN 1
+              WHEN name ILIKE ${searchTerm} THEN 2
+              ELSE 3
+            END AS relevance_rank
+          FROM public.places
+          WHERE (
+            ${searchTerm}::text IS NULL
+            OR name ILIKE ${searchTerm}
+            OR address ILIKE ${searchTerm}
+            OR category ILIKE ${searchTerm}
+          )
+            AND (
+              ${categoryFilter}::text IS NULL
+              OR lower(btrim(category)) = ${categoryFilter}::text
+              OR (${categoryFilter}::text = 'perbelanjaan' AND lower(btrim(category)) = 'pusat perbelanjaan')
+            )
+            AND (${statusFilter}::text IS NULL OR accessibility_status = ${statusFilter}::text)
+            AND (${needWheelchair}::boolean = false OR lower(coalesce(accessibility_attributes->>'wheelchair', '')) IN ('yes', 'designated'))
+            AND (${needToilet}::boolean = false OR lower(coalesce(accessibility_attributes->>'toilets:wheelchair', '')) IN ('yes', 'designated'))
+            AND (
+              ${needRamp}::boolean = false
+              OR lower(coalesce(accessibility_attributes->>'ramp', '')) IN ('yes', 'designated')
+              OR lower(coalesce(accessibility_attributes->>'ramp:wheelchair', '')) IN ('yes', 'designated')
+            )
+            AND (${needElevator}::boolean = false OR lower(coalesce(accessibility_attributes->>'elevator', '')) IN ('yes', 'designated'))
+            AND (${needTactile}::boolean = false OR lower(coalesce(accessibility_attributes->>'tactile_paving', '')) IN ('yes', 'designated'))
+            AND (
+              ${needParking}::boolean = false
+              OR lower(coalesce(accessibility_attributes->>'capacity:disabled', '')) IN ('yes', 'designated')
+              OR (
+                coalesce(accessibility_attributes->>'capacity:disabled', '') ~ '^[0-9]+$'
+                AND (accessibility_attributes->>'capacity:disabled')::int > 0
+              )
+            )
         )
+        SELECT
+          id, name, category, address, latitude, longitude,
+          accessibility_status, accessibility_attributes, data_source,
+          osm_type, osm_id, source_updated_at, updated_at,
+          distance_meters,
+          COUNT(*) OVER()::int AS total_count
+        FROM matched
         ORDER BY
-          CASE
-            WHEN name ILIKE ${exactTerm} THEN 0
-            WHEN name ILIKE ${prefixTerm} THEN 1
-            WHEN name ILIKE ${searchTerm} THEN 2
-            ELSE 3
-          END,
-          CASE accessibility_status WHEN 'accessible' THEN 0 WHEN 'partial' THEN 1 ELSE 2 END,
-          name ASC, id ASC
+          CASE WHEN ${appliedSort}::text = 'distance' THEN (CASE WHEN distance_meters IS NULL THEN 1 ELSE 0 END) ELSE 0 END ASC,
+          CASE WHEN ${appliedSort}::text = 'distance' THEN coalesce(distance_meters, 2147483647) ELSE 0 END ASC,
+          CASE WHEN ${appliedSort}::text = 'status' THEN status_rank ELSE 0 END ASC,
+          CASE WHEN ${appliedSort}::text = 'relevance' THEN relevance_rank ELSE 0 END ASC,
+          status_rank ASC,
+          coalesce(distance_meters, 2147483647) ASC,
+          name ASC,
+          id ASC
         LIMIT ${limit}::int`;
 
-      return rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        category: row.category,
-        address: row.address,
-        latitude: row.latitude,
-        longitude: row.longitude,
-        accessibilityStatus: row.accessibility_status,
-        accessibilityAttributes: row.accessibility_attributes ?? {},
-        dataSource: row.data_source,
-        osmType: row.osm_type,
-        osmId: row.osm_id === null ? null : Number(row.osm_id),
-        sourceUpdatedAt: row.source_updated_at ? row.source_updated_at.toISOString() : null,
-        updatedAt: row.updated_at.toISOString(),
-      }));
+      const total = rows[0]?.total_count ?? 0;
+      return {
+        items: rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          category: row.category,
+          address: row.address,
+          latitude: row.latitude,
+          longitude: row.longitude,
+          accessibilityStatus: row.accessibility_status,
+          accessibilityAttributes: row.accessibility_attributes ?? {},
+          dataSource: row.data_source,
+          osmType: row.osm_type,
+          osmId: row.osm_id === null ? null : Number(row.osm_id),
+          sourceUpdatedAt: row.source_updated_at ? row.source_updated_at.toISOString() : null,
+          updatedAt: row.updated_at.toISOString(),
+          distanceMeters: row.distance_meters,
+        })),
+        total,
+        appliedSort,
+        distanceFallback,
+        notice: distanceFallback ? DISTANCE_FALLBACK_NOTICE : null,
+      };
     },
   };
 }
