@@ -10,6 +10,7 @@ import { placeContributionsRouter } from './place-contributions.js';
 import { placeNotesRouter } from './place-notes.js';
 import { placePhotosRouter } from './place-photos.js';
 import { placeReviewsRouter } from './place-reviews.js';
+import { placeSearchUserRouter } from './place-search-user.js';
 import { placesRouter } from './places.js';
 import { userActivitiesRouter } from './user-activities.js';
 import { whatsappRouter } from './whatsapp.js';
@@ -24,6 +25,7 @@ router.use('/api', placeContributionsRouter);
 router.use('/api', userActivitiesRouter);
 router.use('/api', adminPlacesRouter);
 router.use('/api', placeReviewsRouter);
+router.use('/api', placeSearchUserRouter);
 router.use('/api', placesRouter);
 // Dipasang setelah placesRouter supaya /places/search ditangani lebih dulu.
 router.use('/api', placeNotesRouter);

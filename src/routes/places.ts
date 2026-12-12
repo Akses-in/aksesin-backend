@@ -31,8 +31,8 @@ export function createPlacesRouter(options?: {
     return defaultReader;
   };
 
-  // GET /api/places/search?q=query&limit=20
-  // Pencarian publik tempat (Manual dan OSM) berdasarkan nama, alamat, atau kategori
+  // GET /api/places/search?q=&category=&features=&status=&sort=&lat=&lng=&limit=20
+  // Pencarian & filter kombinasi publik tempat (Manual dan OSM) untuk PBI-07 & PBI-08
   router.get("/places/search", async (req, res, next) => {
     try {
       const query = publicPlacesSearchQuerySchema.parse(
@@ -40,9 +40,18 @@ export function createPlacesRouter(options?: {
           Object.entries(req.query).filter(([, value]) => value !== ""),
         ),
       );
-      const items = await getReader().search(query);
+      const reader = getReader();
+      const result = reader.searchPlaces
+        ? await reader.searchPlaces(query)
+        : await reader.search(query).then((items) => ({
+            items: items.map((item) => ({ ...item, distanceMeters: null })),
+            total: items.length,
+            appliedSort: query.sort,
+            distanceFallback: false,
+            notice: null,
+          }));
       res.set("Cache-Control", "public, max-age=30");
-      res.json({ data: { items } });
+      res.json({ data: result });
     } catch (error) {
       const domainError = toPlaceImportError(error);
       if (!domainError) {
